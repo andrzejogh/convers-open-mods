@@ -109,6 +109,40 @@ def encode_rle(px):
     return bytes(out)
 
 
+def shared_map(images):
+    """One colour list for all `images`, transparent first."""
+    cols = [TRANSPARENT]
+    for im in images:
+        for c in im.colours[1:]:
+            if c == TRANSPARENT:
+                raise PackError("opaque FF00FF would become transparent, use FE00FE")
+            if c not in cols:
+                cols.append(c)
+    return cols
+
+
+def pack_shared(images, where):
+    """{name: Img} -> (bytes at `where`, {name: descriptor}, colour header address, colours): all
+    images use one colour map. Every pixel keeps its colour."""
+    cols = shared_map(images.values())
+    if len(cols) > 256:
+        raise PackError(f"{len(cols)} colours over all images, at most 256")
+    index = {c: i for i, c in enumerate(cols)}
+    out, descs = bytearray(), {}
+    for (r, g, b) in cols:
+        out += bytes((0, b, g, r))
+    hdr = where + len(out)
+    out += struct.pack(">III", len(cols), 0x01000000, where)
+    for name, im in images.items():
+        src = where + len(out)
+        out += encode_rle(bytes(0 if v == 0 else index[im.colours[v]] for v in im.px))
+        while len(out) % 4:
+            out.append(0xEF)
+        descs[name] = where + len(out)
+        out += struct.pack(">HHHHIII", im.w, im.h, im.w, 0, src, hdr, FLAG)
+    return bytes(out), descs, hdr, len(cols)
+
+
 def pack_image(im, where):
     """-> (bytes to place at `where` (4-aligned), address of the descriptor)."""
     out = bytearray()

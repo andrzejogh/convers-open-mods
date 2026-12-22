@@ -59,6 +59,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 from thumb import Asm, EQ, NE, LO, bl_bytes  # noqa: E402
+import guard_band  # noqa: E402
 
 BASE = 0x5000
 MAXC_DEFAULT = 21
@@ -450,13 +451,12 @@ def patch(data, version, maxc=MAXC_DEFAULT, move_bound=True, file_title=True, zo
     expect(d, V["fmt_str"] + 0x48, bytes.fromhex("18d01c31bc70e7c2"), "string token: tail into the copy")
     expect(d, V["fmt_copy"], bytes.fromhex("b5301c041c0de008"), "formatter copy routine")
     # -- the guard band literals
-    for at in (V["zone_lits"] if zone_at is None else ()):
-        if u32(d, at) != V["zone_old"]:
-            raise Refused(f"guard band literal @0x{at:06X} is 0x{u32(d, at):08X}")
-    for v in ((V["zone_old"],) if zone_at is None else ()):
-        n = d.count(struct.pack(">I", v))
-        if n != len(V["zone_lits"]):
-            raise Refused(f"0x{v:08X} occurs {n} times, expected {len(V['zone_lits'])}")
+    if zone_at is None:
+        try:
+            # before the cave is written: the check counts the uses of the factory bound
+            guard_band.raise_to(d if move_bound else bytearray(d), version, guard_band.CD_TEXT_END)
+        except ValueError as e:
+            raise Refused(str(e))
     zone = V.get("zone", V["zone_old"]) if zone_at is None else zone_at
     if zone_at is not None:
         move_bound = False
@@ -478,9 +478,6 @@ def patch(data, version, maxc=MAXC_DEFAULT, move_bound=True, file_title=True, zo
     if file_title:
         T = V["title_at"]
         d[T - BASE:T - BASE + 4] = bl_bytes(T, lab["T"])
-    if move_bound:
-        for lit in V["zone_lits"]:
-            d[lit - BASE:lit - BASE + 4] = struct.pack(">I", new_low)
     return bytes(d), dict(cave=(at, len(code)), sram=[(zone, ZONE_SIZE)], labels=lab,
                           new1=zone + OFF_NEW1, new2=zone + OFF_NEW2, ext=zone, maxc=maxc,
                           file_title=file_title)

@@ -63,7 +63,9 @@ Free space in both factory images is `0xEF` filler; scripts check that it still 
 |---|---|
 | `.data` | copied from flash on every restart, so a changed value is lost |
 | `.bss` | zeroed on every restart; **there is no byte in it known to be safe to borrow** |
-| guard band, from `0x4000B008` (14.12) / `0x4000B038` (15.07) to `0x4000B7F0` | filled with `0xEF` and checked by the firmware. CD text takes 160 bytes at `0x4000B038` by moving the band's lower bound, which sits in three literals: `0x54E0`, `0x54E4`, `0x152FC` |
+| guard band, from `0x4000B008` (14.12) / `0x4000B038` (15.07) to `0x4000B7F0` | filled with `0xEF` and checked by the firmware. Mods get RAM by moving the band's lower bound, which sits in three literals: `0x54E0`, `0x54E4`, `0x152FC`. Use `lib/guard_band.py` for it |
+| `0x4000B038`, 160 bytes | CD text |
+| `0x4000B100`, 256 bytes and `0x4000B200`, 12 bytes | light pack, instant flash |
 
 The cluster restarts several times per ignition cycle. Do not rely on RAM contents.
 

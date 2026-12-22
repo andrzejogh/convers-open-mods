@@ -75,7 +75,7 @@ def balance(before, after, version):
     return bytes(out), f"flash self-test sum = 0{note}"
 
 
-def build(app, themes=(), light=False, png_dir=None, cam=False, cam_style="board", cd=False, log=print):
+def build(app, themes=(), light=False, png_dir=None, fast=True, cam=False, cam_style="board", cd=False, log=print):
     ver = version_of(app)
     log(f"application {ver}, sha256 {hashlib.sha256(app).hexdigest()[:16]}...")
     out = app
@@ -83,8 +83,8 @@ def build(app, themes=(), light=False, png_dir=None, cam=False, cam_style="board
         out, r = add_theme.patch(out, ver, add_theme.load_theme(t))
         log(f"  theme       row {r['row'] + 1} of {r['rows']} ({t})")
     if light:
-        out, r = light_pack.patch(out, ver, png_dir)
-        log(f"  light pack  images {r['images'][1]} B")
+        out, r = light_pack.patch(out, ver, png_dir, fast)
+        log(f"  light pack  images {r['images'][1]} B, fast flash {'on' if fast else 'off'}")
     if cam:
         out, r = speedcam.patch(out, ver, style=cam_style)
         log("  speedcam    record types 0x1C, 0x1D, 0x1E")
@@ -107,6 +107,8 @@ def main():
                     help="add a colour theme; may be given more than once")
     ap.add_argument("--light-pack", action="store_true")
     ap.add_argument("--light-png-dir", help="your own light-pack images")
+    ap.add_argument("--no-fast-flash", action="store_true",
+                    help="light pack without the instant flash-to-pass (for heavily modified images)")
     ap.add_argument("--speedcam", action="store_true")
     ap.add_argument("--speedcam-style", choices=("board", "ring"), default="board")
     ap.add_argument("--cd-text", action="store_true")
@@ -119,8 +121,8 @@ def main():
     if v.addr != BASE:
         sys.exit(f"not an application VBF (block at 0x{v.addr:X})")
     try:
-        out = build(bytes(v.payload), a.theme, a.light_pack, a.light_png_dir, a.speedcam,
-                    a.speedcam_style, a.cd_text)
+        out = build(bytes(v.payload), a.theme, a.light_pack, a.light_png_dir,
+                    not a.no_fast_flash, a.speedcam, a.speedcam_style, a.cd_text)
     except (BuildError, add_theme.Refused, light_pack.Refused, speedcam.Refused, cd_text.Refused,
             images.PackError) as e:
         sys.exit(f"REFUSED: {e}")

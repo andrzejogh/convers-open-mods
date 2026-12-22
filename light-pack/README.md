@@ -16,6 +16,25 @@ low + rear fog, flash with the lights off, flash on position lights, left and ri
 python build.py --vbf YOUR_APP.vbf --out new.vbf --light-pack
 ```
 
+## The rally edition: instant flash
+
+This is the **rally edition** of the light pack, made for hurrying things along with the high beams.
+Flash them and the beams are on the screen right away, even on the shortest flick of the lever. It
+is on by default.
+
+Time from the high-beam signal to the picture, measured in simulation on 15.07:
+
+| | Rally edition | Plain version |
+|---|---|---|
+| flash with the lights off | about 30 ms | about 85 ms |
+| flash on position lights | about 30 ms | about 140 ms |
+| shortest possible flash shown | 8 of 8 | 2 of 8 |
+
+On 14.12 it takes about 40 to 50 ms, and the shortest flash is always shown there too.
+
+`--no-fast-flash` builds the plain version. Use it if the script refuses your image, or if a flash
+disturbs a screen that another mod added to a heavily modified firmware.
+
 An image that already has another light pack is refused, because both use the same place.
 
 ## Draw your own
@@ -36,8 +55,8 @@ What makes it look good, learned the hard way:
 - **Give each state its own shape.** Low beam short and wide, high beam long and narrow, fog wide
   and close to the bumper. A flash is the high beam alone.
 - **The rear fog lamps belong in the tail lamps** on this car, not in the bumper.
-- **Use few colours.** The firmware searches the palette for every colour of an image each time it
-  draws, which costs time.
+- **Use few colours**, at most 123 over all images together. The rally edition keeps one table for
+  all of them in RAM. The plain version has no such limit, but every colour costs drawing time.
 - The firmware picks the nearest palette colour, so check the result in several themes.
 
 [`drawing.py`](drawing.py) computes the default images from a brightness function per lamp. Change
@@ -66,4 +85,22 @@ bytes become a call to a new routine, which reads the lamp states and draws at m
 Without the last change 15.07 would show a light seconds late. The image format is described in
 [`lib/images.py`](../lib/images.py).
 
-A very short flash may fall between two redraws and not show.
+### The instant flash
+
+[`fast_flash.py`](fast_flash.py) adds four things:
+
+1. **Colour table in RAM.** The firmware searches the palette for every colour of an image on every
+   draw. All images now share one colour list, and the result is kept for the last two palettes
+   (day and night).
+2. **Table ready in advance**, so the first flash after a start is not the slow one.
+3. **Drawing without waiting.** A new high beam is drawn at the start or end of the current frame,
+   but only if nothing else was drawn over that part of the car since. It never paints over a menu.
+4. **Short flashes are remembered** from the CAN message until they have been drawn once.
+
+| Hook | 14.12 | 15.07 |
+|---|---|---|
+| image decoder, colour table | `0x1796E` | `0x1796E` |
+| frame loop, start / end | `0x3A1B6` / `0x3A1BA` | `0x39F2E` / `0x39F32` |
+| high-beam bit in the CAN decoder | `0x2D716` | `0x2D20E` |
+
+It needs 268 bytes of RAM, see the [memory map](../AGENTS.md#memory-map).

@@ -7,7 +7,7 @@ their own cluster and for the AI agents that help them.
 | Project | What you get | |
 |---|---|---|
 | **[Colour themes](themes/README.md)** | one more row in `Settings > Colour themes`, with day and night colours. First theme: **[Onyx](themes/onyx/README.md)** | ![Onyx](themes/onyx/img/main_day.png) |
-| **[Light pack](light-pack/README.md)** | the car picture shows which lights are on: position, low, high, flash, fog, rear, turn signals. Drawn by an AI model, Claude Opus 5.5 | ![Light pack](light-pack/img/low.png) |
+| **[Light pack](light-pack/README.md)** | the car picture shows which lights are on: position, low, high, flash, fog, rear, turn signals. **Rally edition**: a flash of the high beams shows instantly. Drawn by an AI model, Claude Opus 5.5 | ![Light pack](light-pack/img/low.png) |
 | **[Speed-camera alerts](speedcam-alerts/README.md)** | a camera sign with the distance in the navigation box, and an **[open message format](speedcam-alerts/PROTOCOL.md)** any device can send | ![Camera](speedcam-alerts/img/sign.png) |
 | **[21-character CD / MP3 text](cd-text-21/README.md)** | longer titles and artists on the CD screen instead of 14 characters | ![CD text](cd-text-21/img/cd_stock_vs_patch.png) |
 
@@ -50,7 +50,7 @@ does not talk to the car: flash the file with the tool you normally use.
 |---|---|
 | Speed-camera alerts | works |
 | Onyx | works |
-| Light pack | works |
+| Light pack, with the instant flash | works |
 | CD / MP3 text | installed; the factory radio still sends 14 characters |
 
 The install scripts for Onyx and the light pack are a newer version than the one in that car. They

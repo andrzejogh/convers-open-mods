@@ -7,7 +7,8 @@
 The factory draws one beam image whenever the lights are on. This patch replaces that branch with
 a small routine that picks the image of the current state: position, low beam, high beam,
 flash-to-pass, front fog, tail lamps, rear fog, turn signals. The images come from drawing.py
-(every pixel is computed there) or from your own PNGs.
+(every pixel is computed there) or from your own PNGs. fast_flash.py makes a flash of the high beams
+appear at once; --no-fast-flash leaves it out.
 """
 import argparse
 import os
@@ -20,6 +21,8 @@ sys.path.insert(0, HERE)
 from thumb import Asm, EQ, NE, bl_bytes  # noqa: E402
 import images as I  # noqa: E402
 import drawing  # noqa: E402
+import fast_flash  # noqa: E402
+import guard_band  # noqa: E402
 
 BASE = 0x5000
 CAVE = (0x0F1000, 0x0F2000)            # code   } 0xEF filler in both factory images
@@ -55,8 +58,10 @@ def expect(d, at, want, what):
         raise Refused(f"{what} @0x{at:06X}: expected {want.hex()}, found {rd(d, at, len(want)).hex()}")
 
 
-def code(at, V, pos, desc):
-    """on: lights on; switch 1 = position, 2 = low; blk +0 front fog, +1 high beam, +5 rear fog."""
+def code(at, V, pos, desc, fast=None):
+    """on: lights on; switch 1 = position, 2 = low; blk +0 front fog, +1 high beam, +5 rear fog.
+    fast: (version, colour header, colours, front size) adds fast_flash.py. The front image is then
+    chosen by a subroutine, FSEL, that the fast path calls too."""
     a = Asm(at)
     a.labels["BLIT"] = V["blit"]
 
@@ -67,15 +72,30 @@ def code(at, V, pos, desc):
 
     a.label("LIGHTS")
     a.push([4, 5, 6], lr=True)
+    if fast:
+        a.bl("FSEL")
+        a.cmp_i(0, 0)
+        a.bcc(EQ, "TURN")
+        image(pos["front"])
+        a.ldr_pc(4, "L_BLK")
+        a.ldr_pc(5, "L_ON")
+        a.ldrb(5, 5, 0)
+        a.b("DRAWN")
+        a.label("FSEL")                  # r0 = front image or 0
+        a.push([4, 5, 6], lr=True)
+        a.ldr_pc(3, "L_BLK")
+        a.bl("HB")                       # r1 = high beam, or a flash that was not drawn yet
     a.ldr_pc(4, "L_BLK")
     a.ldr_pc(5, "L_ON")
     a.ldrb(5, 5, 0)                      # r5 = lights on
-    a.ldrb(1, 4, 1)                      # r1 = high beam
+    if not fast:
+        a.ldrb(1, 4, 1)                  # r1 = high beam
     a.movs_i(6, 4)                       # r6 = mode: 4 = flash with the lights off
     a.cmp_i(5, 0)
     a.bcc(NE, "ON")
     a.cmp_i(1, 1)
-    a.bcc(NE, "TURN")                    # lights off, no flash: nothing in front or at the rear
+    # lights off, no flash: nothing in front or at the rear
+    a.bcc(NE, "F_NONE" if fast else "TURN")
     a.b("FRONT")
     a.label("ON")
     a.ldr_pc(0, "L_SW")
@@ -103,7 +123,14 @@ def code(at, V, pos, desc):
     a.ldr_pc(0, "L_TAB")
     a.adds_rrr(0, 0, 6)
     a.ldr(0, 0, 0)
-    image(pos["front"])
+    if fast:
+        a.pop([4, 5, 6], pc=True)
+        a.label("F_NONE")
+        a.movs_i(0, 0)
+        a.pop([4, 5, 6], pc=True)
+        a.label("DRAWN")
+    else:
+        image(pos["front"])
     a.cmp_i(5, 0)
     a.bcc(EQ, "TURN")                    # a flash with the lights off leaves the rear dark
     a.ldrb(1, 4, 5)
@@ -122,6 +149,8 @@ def code(at, V, pos, desc):
         a.ldr_pc(0, f"L_IMG_{side}")
         image(pos["turn_" + side[0]])
         a.label(f"NO_{side}")
+    if fast:
+        a.bl("SAVEHASH")
     a.pop([4, 5, 6], pc=True)
     a.align4()
     tab = [desc[n] for pair in FRONT for n in pair]
@@ -136,17 +165,38 @@ def code(at, V, pos, desc):
     a.label("TAB")
     for w in tab:
         a.word(w)
+    if fast:
+        ver, header, colours, size = fast
+        fast_flash.emit(a, fast_flash.VERSIONS[ver], V, header, colours, pos["front"], size)
     return a
 
 
-def assemble(at, V, pos, desc):
-    a = code(at, V, pos, desc)
+def assemble(at, V, pos, desc, fast=None):
+    a = code(at, V, pos, desc, fast)
     a.size()
     tab = a.labels["TAB"]
     out = bytearray(a.assemble())
     o = a.labels["L_TAB"] - at
     out[o:o + 4] = struct.pack(">I", tab)
-    return bytes(out)
+    return bytes(out), dict(a.labels)
+
+
+def fast_sites(d, ver):
+    """The four places fast_flash.py hooks: {address: label}, checked against the factory bytes."""
+    F = fast_flash.VERSIONS[ver]
+    M, S, B = F["map_site"], F["frame_site"], F["hb_site"]
+    try:
+        expect(d, M - 10, bytes.fromhex("2800d00768812900d004") + bl_bytes(M, F["map_fn"])
+               + bytes.fromhex("28009003"), "image decoder: colour table")
+        expect(d, S - 4, bl_bytes(S - 4, F["frame_pump"]) + bl_bytes(S, F["frame_next"])
+               + bytes.fromhex("2800"), "frame loop")
+        expect(d, B - 2, bytes.fromhex("88b1074a0fd2707a"), "high-beam bit in the CAN decoder")
+        c = F["set_colour"] + 4
+        lit = ((c + 4) & ~3) + 4 * d[c + 1 - BASE]
+        expect(d, lit, struct.pack(">I", F["gfx"]), "graphics context")
+    except Refused as e:
+        raise Refused(f"{e} (--no-fast-flash builds the light pack without this)")
+    return {M: "MAPC", S - 4: "HOOK_START", S: "HOOK_END", B: "LATCH_HB"}
 
 
 def png_dir_images(path, ims):
@@ -178,7 +228,7 @@ def export(path):
         g.save(os.path.join(path, name + ".png"))
 
 
-def patch(data, version, png_dir=None):
+def patch(data, version, png_dir=None, fast=True):
     if version not in VERSIONS:
         raise Refused(f"light pack: version {version} not supported")
     V = VERSIONS[version]
@@ -194,24 +244,40 @@ def patch(data, version, png_dir=None):
     ims, pos = drawing.images()
     if png_dir:
         ims = png_dir_images(png_dir, ims)
-    blob, desc = b"", {}
-    for g in GROUPS.values():
-        for name in g:
+    names = [n for g in GROUPS.values() for n in g]
+    extra = None
+    if fast:
+        sites = fast_sites(d, version)
+        blob, desc, header, colours = I.pack_shared({n: ims[n] for n in names}, IMAGES[0])
+        if colours > fast_flash.MAX_COLOURS:
+            raise Refused(f"{colours} colours over all images, the fast flash has room for "
+                          f"{fast_flash.MAX_COLOURS}: use fewer, or --no-fast-flash")
+        extra = (version, header, colours, (ims["flash"].w, ims["flash"].h))
+        try:
+            guard_band.raise_to(d, version, guard_band.LIGHT_PACK_END)
+        except ValueError as e:
+            raise Refused(f"{e} (--no-fast-flash needs no RAM)")
+    else:
+        blob, desc = b"", {}
+        for name in names:
             b, desc[name] = I.pack_image(ims[name], IMAGES[0] + len(blob))
             blob += b
-    c = assemble(CAVE[0], V, pos, desc)
+    c, lab = assemble(CAVE[0], V, pos, desc, extra)
     for (lo, hi), b, what in ((IMAGES, blob, "images"), (CAVE, c, "code")):
         if lo + len(b) > hi:
             raise Refused(f"light pack {what}: {len(b)} B do not fit 0x{lo:06X}..0x{hi:06X}")
         expect(d, lo, b"\xEF" * len(b), f"light pack {what} area")
         d[lo - BASE:lo - BASE + len(b)] = b
     d[S - BASE:S - BASE + 18] = bl_bytes(S, CAVE[0]) + bytes.fromhex("46c0") * 7
+    if fast:
+        for at, label in sites.items():
+            d[at - BASE:at - BASE + 4] = bl_bytes(at, lab[label])
     if V["period"]:
         # 15.07 rebuilds the car panel every 3000 ms; 0 = on every pass, as 14.12 does
         P = V["period"]
         expect(d, P - 4, bytes.fromhex("019000f00bb8"), "car panel record: 400 x 240, period 3000")
         d[P - BASE:P - BASE + 2] = b"\0\0"
-    return bytes(d), dict(code=(CAVE[0], len(c)), images=(IMAGES[0], len(blob)))
+    return bytes(d), dict(code=(CAVE[0], len(c)), images=(IMAGES[0], len(blob)), fast=fast, labels=lab)
 
 
 def main():
@@ -220,6 +286,7 @@ def main():
     ap.add_argument("--out")
     ap.add_argument("--version", choices=tuple(VERSIONS), default="15.07")
     ap.add_argument("--png-dir", help="your own images, NAME.png as written by --export")
+    ap.add_argument("--no-fast-flash", action="store_true", help="the plain light pack")
     ap.add_argument("--export", metavar="DIR", help="write the images as PNG and stop")
     a = ap.parse_args()
     if a.export:
@@ -228,7 +295,7 @@ def main():
     if not a.app or not a.out:
         ap.error("--app and --out are required (or --export DIR)")
     try:
-        out, rep = patch(open(a.app, "rb").read(), a.version, a.png_dir)
+        out, rep = patch(open(a.app, "rb").read(), a.version, a.png_dir, not a.no_fast_flash)
     except (Refused, I.PackError) as e:
         sys.exit(f"REFUSED: {e}")
     open(a.out, "wb").write(out)
